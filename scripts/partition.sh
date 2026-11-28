@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# 在 TWRP (fastboot boot V4-MODDED-TWRP-LINUX.img 之后) 里执行的分区脚本
+# 用法: 先 `adb devices` 确认设备处于 recovery 状态，再运行本脚本
+# 绕开官方 setup_ubuntu.sh 里被注释掉的 linux/data 分区创建命令(见 SKILL.md 坑1)
+#
+# 默认把删除userdata后的剩余空间分成: ESP 1GB + linux 40GB + data(剩余全部)
+# 根据你的平板存储容量(128G/256G)自行调整 LINUX_SIZE
+
+set -euo pipefail
+
+LINUX_SIZE="${1:-40G}"   # 第一个参数可覆盖linux分区大小，默认40G
+DISK=/dev/block/sda
+
+echo "==> 扩展分区表容量"
+adb shell "sgdisk --resize-table=64 $DISK"
+
+echo "==> 查找并删除 userdata 分区(单系统，彻底替换安卓)"
+USERDATA_NUM=$(adb shell "parted -s $DISK print" | grep -i userdata | awk '{print $1}' | tr -d '\r')
+if [ -z "$USERDATA_NUM" ]; then
+  echo "未找到userdata分区，可能已经处理过，跳过删除"
+else
+  adb shell "sgdisk --delete=$USERDATA_NUM $DISK"
+fi
+
+echo "==> 创建 ESP (1024MB)"
+adb shell "sgdisk --new=0:0:+1024M --change-name=0:esp --typecode=0:ef00 $DISK"
+
+echo "==> 创建 LINUX ($LINUX_SIZE)"
+adb shell "sgdisk --new=0:0:+${LINUX_SIZE} --change-name=0:linux $DISK"
+
+echo "==> 创建 DATA (剩余全部空间)"
+adb shell "sgdisk --new=0:0:0 --change-name=0:data $DISK"
+
+echo "==> 重启TWRP以刷新内核分区表(sgdisk写入后内核缓存是旧的，必须重启一次recovery才会生成新的by-name节点)"
+echo "    请手动: adb reboot bootloader && fastboot boot V4-MODDED-TWRP-LINUX.img"
+echo "    重启后确认: adb shell 'ls /dev/block/by-name/' 应该能看到 esp / linux / data 三个新节点"
